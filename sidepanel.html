@@ -55,6 +55,8 @@
         <label><input id="watch-complete-first" type="checkbox"> Complete higher-priority languages first</label>
         <p class="note">Language rank takes precedence over audio priority. Within each language, ready audio goes first, then subtitles, thumbnail and title with description.</p>
         <label><input id="watch-short-cooldown" type="checkbox"> Use one-third cooldown before subtitles, thumbnails and titles</label>
+        <label><input id="watch-limit-processing" type="checkbox"> Wait up to 3 minutes for an audio processing percentage</label>
+        <p class="note">After Studio saves the audio, continue the queue if the percentage never appears. Uploads and publishing can still take longer.</p>
         <details><summary>Language priority</summary>
           <p class="note">Drag languages or use the arrows. Changes are saved for this channel. Only ready files compete for priority.</p>
           <label><input type="checkbox" id="priority-original"> Use original folder order</label>

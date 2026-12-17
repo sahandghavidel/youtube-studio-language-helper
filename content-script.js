@@ -20,6 +20,7 @@
 
   const TIMEOUTS = Object.freeze({ short: 8_000, normal: 20_000, upload: 180_000, audioUpload: 30 * 60_000 });
   const ACTION_SETTLE_MS = 750;
+  const PROCESSING_LIMIT_MS = 3 * 60_000;
   const STUDIO_SETTLE_MS = 2_500;
   const BEFORE_COMMIT_MIN_MS = 1_000;
   const BEFORE_COMMIT_MAX_MS = 2_000;
@@ -148,7 +149,7 @@
       && button.getAttribute("aria-disabled") !== "true", { operation });
   }
 
-  function waitFor(predicate, { timeout = TIMEOUTS.normal, operation = "wait", root = document } = {}) {
+  function waitFor(predicate, { timeout = TIMEOUTS.normal, operation = "wait", root = document, onTimeout } = {}) {
     return new Promise((resolve, reject) => {
       let settled = false;
       const finish = (value, error = null) => {
@@ -169,7 +170,15 @@
       };
       const observer = new MutationObserver(check);
       observer.observe(root, { childList: true, subtree: true, attributes: true, characterData: true });
-      const timer = setTimeout(() => finish(null, diagnosticError(operation, "a visible verified UI state", "timeout", true)), timeout);
+      const timer = setTimeout(() => {
+        if (onTimeout) {
+          check();
+          if (settled) return;
+          try { finish(onTimeout()); } catch (error) { finish(null, error); }
+          return;
+        }
+        finish(null, diagnosticError(operation, "a visible verified UI state", "timeout", true));
+      }, timeout);
       check();
     });
   }
@@ -461,7 +470,7 @@
     return matches[0] || null;
   }
 
-  async function prepareAudio(language) {
+  async function prepareAudio(language, limitProcessing) {
     const dialog = await openLanguageDialog(language);
     const row = await waitFor(() => mediaRow(dialog, "Audio"), {
       operation: "find-audio-media-row",
@@ -481,7 +490,8 @@
       const pageRow = findRow(language);
       const pageState = pageRow ? componentCellState(pageRow, "audio") : "";
       if (/processing/i.test(pageState) && !/\b\d{1,3}%/.test(pageState)) {
-        await waitForAudioTransferConfirmed(language, () => {});
+        const result = await waitForAudioTransferConfirmed(language, () => {}, limitProcessing);
+        if (result.timedOut) return { outcome: "skipped", message: result.message };
       }
       return { outcome: "skipped", message: `Existing audio is already ${/published/i.test(state) ? "Published" : "Processing"}; no upload was attempted.` };
     }
@@ -505,7 +515,7 @@
       closeLanguageDialog(dialog);
       return { outcome: "blocked", message: "Studio opened the audio dialog but did not expose a safe file input. No native file picker was opened." };
     }
-    pendingUpload = { component: "audio", language, input };
+    pendingUpload = { component: "audio", language, input, limitProcessing };
     return { outcome: "upload-ready", state };
   }
 
@@ -557,7 +567,7 @@
     await ensureLanguage(message.targetLanguage);
     if (message.component === "metadata") return processMetadata(message.targetLanguage, message.payload);
     if (message.component === "subtitle") return prepareSubtitle(message.targetLanguage);
-    if (message.component === "audio") return prepareAudio(message.targetLanguage);
+    if (message.component === "audio") return prepareAudio(message.targetLanguage, message.watch && message.limitProcessing);
     if (message.component === "thumbnail") return prepareThumbnail(message.targetLanguage, message.payload?.allowOverwrite);
     throw diagnosticError("prepare-component", "a supported component", message.component, false);
   }
@@ -585,12 +595,12 @@
     pendingUpload.input.files = dataTransfer.files;
     pendingUpload.input.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
     pendingUpload.input.dispatchEvent(new Event("change", { bubbles: true, composed: true }));
-    const result = await finalizeUpload(pendingUpload.component, pendingUpload.language, reportProgress);
+    const result = await finalizeUpload(pendingUpload.component, pendingUpload.language, reportProgress, pendingUpload.limitProcessing);
     pendingUpload = null;
     return result;
   }
 
-  async function finalizeUpload(component, language, reportProgress = () => {}) {
+  async function finalizeUpload(component, language, reportProgress = () => {}, limitProcessing = false) {
     if (component === "subtitle") {
       const dialog = await waitFor(() => Array.from(document.querySelectorAll('[role="dialog"]'))
         .filter(visible)
@@ -690,7 +700,10 @@
       await pause(STUDIO_SETTLE_MS);
 
       reportProgress({ phase: "youtube-audio-processing", message: `${language}: waiting for the main Audio column to show a percentage or Published…` });
-      const verified = await waitForAudioTransferConfirmed(language, reportProgress);
+      const verified = await waitForAudioTransferConfirmed(language, reportProgress, limitProcessing);
+      if (verified.timedOut) {
+        return { outcome: verified.processing ? "complete" : "blocked", mutationCommittedAtMs, message: verified.message };
+      }
       await pause(STUDIO_SETTLE_MS);
       return {
         outcome: "complete",
@@ -750,7 +763,7 @@
     return () => observer.disconnect();
   }
 
-  function waitForAudioTransferConfirmed(language, reportProgress) {
+  function waitForAudioTransferConfirmed(language, reportProgress, limitProcessing = false) {
     let lastState = null;
     return waitFor(() => {
       const row = findRow(language);
@@ -769,7 +782,21 @@
       const published = /published/i.test(state) && !/processing/i.test(state);
       const processingWithPercentage = /processing/i.test(state) && /\b\d{1,3}%/.test(state);
       return published || processingWithPercentage ? { row, state } : null;
-    }, { operation: "verify-audio-transfer-confirmed", timeout: TIMEOUTS.audioUpload });
+    }, {
+      operation: "verify-audio-transfer-confirmed",
+      timeout: limitProcessing ? PROCESSING_LIMIT_MS : TIMEOUTS.audioUpload,
+      onTimeout: limitProcessing ? () => {
+        if (watchBinding) assertBinding(watchBinding);
+        const state = componentCellState(findRow(language), "audio");
+        const processing = /\bprocessing\b/i.test(state) && !/failed|error/i.test(state);
+        return {
+          timedOut: true, processing,
+          message: processing
+            ? "Audio still processing without a percentage after 3 minutes. Continuing the queue. Publication is unconfirmed."
+            : "Audio status unconfirmed after 3 minutes. Check Studio before retrying. Last status: " + state
+        };
+      } : undefined
+    });
   }
 
   chrome.runtime.onConnect.addListener((port) => {

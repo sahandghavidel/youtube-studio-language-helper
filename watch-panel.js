@@ -198,7 +198,7 @@ export async function initializeWatch({ state, ui, transfer, refreshStudio }) {
     const currentFile = await (await handle.getFileHandle(file.name)).getFile();
     if (currentFile.size !== file.size || currentFile.lastModified !== file.lastModified) throw new Error(`${file.name} changed during validation.`);
     const binding = { videoId: session.videoId, channelId: session.channelId };
-    const reply = await chrome.tabs.sendMessage(session.tabId, { type: "PREPARE_COMPONENT", watch: true, requirePublishedAudio: session.requirePublishedAudio,
+    const reply = await chrome.tabs.sendMessage(session.tabId, { type: "PREPARE_COMPONENT", watch: true, limitProcessing: session.limitProcessing, requirePublishedAudio: session.requirePublishedAudio,
       binding, targetLanguage: target.targetLanguage, component, payload: { title: target.source.title, description: target.source.description, allowOverwrite: false } });
     if (!reply?.ok) throw new Error(reply?.error?.message || "Studio preparation failed.");
     if (reply.result.outcome !== "upload-ready") return reply.result;

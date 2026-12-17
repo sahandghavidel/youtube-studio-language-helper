@@ -161,6 +161,8 @@ Large media contents are not saved in IndexedDB or `chrome.storage`. One selecte
 
 Progress is recorded independently for metadata, subtitle, audio, and thumbnail. Blocked components are terminal for that run, allowing safe non-conflicting components to continue.
 
+**Wait up to 3 minutes for an audio processing percentage** is optional in Watch folder and remembered per channel. The timer starts at the final Audio column check after Studio saves the track. A percentage or Published ends the wait early. At three minutes, Processing continues in Studio and the queue advances without uploading that track again. A missing or unclear status is held for review while other work continues. The published-audio filter still requires Published. Manual queue and unchecked watches retain the 30-minute timeout.
+
 For dubbed audio, the extension uses a guarded multi-stage workflow: it waits for the Audio popup's Publish control and clicks it, then requires an explicit **Published** confirmation from either that transitional popup or the exact language-details Audio row before clicking **Update**. It then monitors the main Languages-table Audio column. A dash or percentage-free **Processing** state keeps the queue waiting; **Processing with a percentage** or final **Published** confirms that it is safe to continue.
 
 ## Existing work
