@@ -50,9 +50,23 @@
         <div id="watch-languages" hidden></div>
         <p id="watch-preview" class="note"></p>
       </fieldset>
+      <fieldset id="priority-settings" disabled>
+        <label><input id="watch-audio-first" type="checkbox" checked> Prioritise audio uploads</label>
+        <label><input id="watch-complete-first" type="checkbox"> Complete higher-priority languages first</label>
+        <p class="note">Language rank takes precedence over audio priority. Within each language, ready audio goes first, then subtitles, thumbnail and title with description.</p>
+        <label><input id="watch-short-cooldown" type="checkbox"> Use one-third cooldown before subtitles, thumbnails and titles</label>
+        <details><summary>Language priority</summary>
+          <p class="note">Drag languages or use the arrows. Changes are saved for this channel. Only ready files compete for priority.</p>
+          <label><input type="checkbox" id="priority-original"> Use original folder order</label>
+          <ol id="priority-list"></ol>
+          <button id="priority-reset" type="button" class="text-button">Restore default language order</button>
+        </details>
+      </fieldset>
       <details><summary>Advanced settings</summary><label>When both audio formats exist
         <select id="watch-format"><option value="">Hold audio for review</option><option value=".m4a">Use M4A</option><option value=".wav">Use WAV</option></select>
       </label></details>
+      <label><input type="checkbox" id="watch-published-audio"> Only upload translations for languages with published audio</label>
+      <p class="note">Titles, descriptions, thumbnails and subtitles will wait. Audio uploads continue as usual.</p>
       <label><input type="checkbox" id="watch-existing"> Process files already in this folder</label>
       <div class="folder-actions">
         <button id="watch-inspect" type="button" class="secondary">Preview existing files</button>
@@ -64,6 +78,7 @@
       <div id="preview-groups"></div><button id="copy-preview" class="text-button" hidden>Copy report</button></section>
     <section class="card"><h2>Watch activity</h2>
       <p id="watch-status" role="status">Off</p><p id="watch-delivery" class="note"></p>
+      <p id="watch-next" class="note" hidden></p>
       <div id="watch-results"></div>
       <details><summary id="finished-count">Completed and skipped</summary><div id="watch-finished"></div></details>
       <details><summary>Watch history</summary><button id="copy-watch-log" class="text-button">Copy watch log</button><ol id="watch-log" class="activity-log"></ol></details>

@@ -1,3 +1,4 @@
+import { priorityEditor } from "./lib/watch-priority.js";
 import { copyText, renderPreview } from "./lib/panel-ui.js";
 import { folderLanguages, selectionKey, watchDestinations } from "./lib/watch-selection.js";
 import { filesFromDirectoryHandle } from "./lib/folder-parser.js";
@@ -6,15 +7,17 @@ import { getDirectoryHandle, saveDirectoryHandle, getWatchSelection, saveWatchSe
 import { alreadyInStudio, assertWatchPage, previewWatch, matchFiles, pauseWatch, recordWatchEvent, QUEUE_LOCK, scanWatch, WATCH_DISPLAY_LOCK, WATCH_MONITOR_LOCK, WATCH_KEY } from "./lib/watch-folder.js";
 
 export async function initializeWatch({ state, ui, transfer, refreshStudio }) {
+  const publishedAudio = ui["watch-published-audio"];
   const panel = await chrome.runtime.sendMessage({ type: "WATCH_PANEL_OPEN" });
   if (!panel?.ok) throw new Error(panel?.error || "Cannot reach the watch service.");
   const monitorId = crypto.randomUUID();
   let session = (await chrome.storage.local.get(WATCH_KEY))[WATCH_KEY];
-  let handle, observer, timer, busy = false, stopping = false, locked = false;
+  let handle, observer, timer, cooldownTimer, busy = false, stopping = false, locked = false;
   let delivery = (await chrome.storage.local.get("watchTelegramOutbox")).watchTelegramOutbox || {};
   let observations = new Map();
   const save = value => chrome.storage.local.set({ [WATCH_KEY]: value });
   const note = text => { ui["watch-status"].textContent = text; };
+  const priority = priorityEditor(ui, note);
   let reportText = "";
   let choices = [], selected = new Set(), mode = "all", contextKey, contextFolder, refreshId = 0;
   function drawChoices() {
@@ -47,6 +50,7 @@ export async function initializeWatch({ state, ui, transfer, refreshStudio }) {
     const folder = state.directoryHandle, page = state.page;
     if (!folder || !page?.ok) {
       ui["watch-report"].hidden = true;
+      ui["priority-settings"].disabled = true;
       contextKey = null; contextFolder = null; choices = []; selected.clear(); mode = "all"; drawChoices(); return;
     }
     const key = selectionKey(page, folder);
@@ -59,7 +63,7 @@ export async function initializeWatch({ state, ui, transfer, refreshStudio }) {
       if (!preference && session?.videoId === page.videoId && session.channelId === page.channelId) {
         const prior = await getDirectoryHandle("watch-directory");
         if (prior && await folder.isSameEntry(prior)) {
-          preference = { mode: session.mode || "selected", sources: session.sources };
+          preference = { mode: session.mode || "selected", sources: session.sources, requirePublishedAudio: session.requirePublishedAudio };
         }
       }
     }
@@ -72,16 +76,20 @@ export async function initializeWatch({ state, ui, transfer, refreshStudio }) {
       if (id !== refreshId) return;
       ui["watch-report"].hidden = true;
       ui["watch-search"].value = "";
+      publishedAudio.checked = Boolean(preference?.requirePublishedAudio);
       selected = new Set(preference?.sources || []);
       mode = preference?.mode || "all";
     }
     contextKey = key; contextFolder = folder; choices = folderLanguages(files);
+    await priority.load(page.channelId, choices, () => id === refreshId);
+    if (id !== refreshId) return;
+    ui["priority-settings"].disabled = locked || Boolean(session?.enabled);
     drawChoices();
   }
   function changed() {
     ui["watch-report"].hidden = true;
     drawChoices();
-    if (contextKey) void saveWatchSelection(contextKey, contextFolder, { mode, sources: [...selected] })
+    if (contextKey) void saveWatchSelection(contextKey, contextFolder, { mode, sources: [...selected], requirePublishedAudio: publishedAudio.checked })
       .catch(error => note(error.message));
   }
   function refreshIfOpen() {
@@ -89,6 +97,7 @@ export async function initializeWatch({ state, ui, transfer, refreshStudio }) {
   }
   ui["watch-section"].addEventListener("toggle", refreshIfOpen);
   document.addEventListener("watch-context-changed", refreshIfOpen);
+  publishedAudio.onchange = changed;
   ui["watch-search"].oninput = drawChoices;
   ui["watch-format"].onchange = () => { ui["watch-report"].hidden = true; };
   ui["copy-preview"].onclick = () => copyText(ui["copy-preview"], reportText);
@@ -126,6 +135,11 @@ export async function initializeWatch({ state, ui, transfer, refreshStudio }) {
     ui["watch-start"].disabled = active || locked;
     ui["watch-inspect"].disabled = active || locked;
     ui["watch-stop"].disabled = !active || !locked;
+    ui["priority-settings"].disabled = !contextKey || active || locked;
+    const next = ui["watch-next"];
+    next.hidden = !active || !session.upNext?.length;
+    next.textContent = next.hidden ? "" : "Up next: " + session.upNext.slice(0, 5).join(" → ");
+    publishedAudio.disabled = active || locked;
     for (const key of ["watch-scope", "watch-existing", "watch-format"]) ui[key].disabled = active;
     for (const selector of [".controls-card", ".languages-card"]) {
       document.querySelector(selector).inert = active || locked;
@@ -184,7 +198,7 @@ export async function initializeWatch({ state, ui, transfer, refreshStudio }) {
     const currentFile = await (await handle.getFileHandle(file.name)).getFile();
     if (currentFile.size !== file.size || currentFile.lastModified !== file.lastModified) throw new Error(`${file.name} changed during validation.`);
     const binding = { videoId: session.videoId, channelId: session.channelId };
-    const reply = await chrome.tabs.sendMessage(session.tabId, { type: "PREPARE_COMPONENT", watch: true,
+    const reply = await chrome.tabs.sendMessage(session.tabId, { type: "PREPARE_COMPONENT", watch: true, requirePublishedAudio: session.requirePublishedAudio,
       binding, targetLanguage: target.targetLanguage, component, payload: { title: target.source.title, description: target.source.description, allowOverwrite: false } });
     if (!reply?.ok) throw new Error(reply?.error?.message || "Studio preparation failed.");
     if (reply.result.outcome !== "upload-ready") return reply.result;
@@ -192,19 +206,30 @@ export async function initializeWatch({ state, ui, transfer, refreshStudio }) {
   }
   function disconnect() {
     clearInterval(timer);
+    clearTimeout(cooldownTimer);
     observer?.disconnect();
     observer = null;
   }
+  function wakeAfter(ms) {
+    clearTimeout(cooldownTimer);
+    cooldownTimer = setTimeout(() => { void scan(); }, ms);
+  }
   async function scan(retryKey = null) {
     if (!session?.enabled || busy || stopping) return;
+    clearTimeout(cooldownTimer);
     busy = true;
     render();
     try {
-      const status = await scanWatch(session, { inspect, files: allowedFiles, now: Date.now, save, process }, observations, retryKey);
+      const previousUpload = session.last;
+      const status = await scanWatch(session, { inspect, files: allowedFiles, now: Date.now, save, process, wakeAfter }, observations, retryKey);
       session.lastScanAt = Date.now();
       if (session.issues) delete session.issues.paused;
       await save(session);
       if (!stopping) note(status);
+      // Re-evaluate after a transfer so short waits need not round up to the five-second poll.
+      if (!stopping && session.shortCooldown && session.upNext?.length && session.last !== previousUpload) {
+        wakeAfter(100);
+      }
     } catch (error) {
       if (stopping) return;
       pauseWatch(session, error.message, "Check the paired Studio tab and folder access, then resume in the helper.");
@@ -284,15 +309,16 @@ export async function initializeWatch({ state, ui, transfer, refreshStudio }) {
     const labels = [...new Set([...dry.studioLabels, ...dry.rows.map(row => row.language)])];
     const { targets, errors } = expandLanguageTargets(sources.map(language => ({ language })), labels);
     if (errors.length && mode !== "all") throw new Error(errors.map(e => e.message).join(" "));
+    const requirePublishedAudio = publishedAudio.checked;
     const include = ui["watch-existing"].checked;
     const unavailable = new Set(errors.map(e => e.targetLanguage));
     const destinations = targets.map(t => t.targetLanguage).filter(name => !unavailable.has(name));
-    if (!confirm(`Watch ${handle.name} for “${page.videoTitle}” (${page.videoId}) on channel ${page.channelId}?\nPublish missing translated titles, descriptions, thumbnails, subtitles, and audio for: ${destinations.join(", ") || "none currently"}.\n${mode === "all" ? "New languages arriving later are included.\n" : ""}${errors.length ? "Held: " + [...unavailable].join(", ") + "\n" : ""}\n${include ? "Include existing files." : "Watch new arrivals and resume any pending work."}`)) throw new Error("Watch was not started.");
+    if (!confirm(`Watch ${handle.name} for “${page.videoTitle}” (${page.videoId}) on channel ${page.channelId}?\n${requirePublishedAudio ? "Only audio can upload before each language’s audio is Published.\n" : ""}Publish missing translated titles, descriptions, thumbnails, subtitles, and audio for: ${destinations.join(", ") || "none currently"}.\n${mode === "all" ? "New languages arriving later are included.\n" : ""}${errors.length ? "Held: " + [...unavailable].join(", ") + "\n" : ""}\n${include ? "Include existing files." : "Watch new arrivals and resume any pending work."}`)) throw new Error("Watch was not started.");
     const eligibleNames = matchFiles(files, scope).map(file => file.name);
     const previousEligible = same ? matchFiles(files, session.mode === "all" ? null : session.sources) : [];
     const previousNames = new Set(previousEligible.filter(file => session.fullAssetScope || /\.(srt|m4a|wav)$/.test(file.name)).map(file => file.name));
     const baseline = same ? [...new Set([...session.baseline, ...eligibleNames.filter(name => !previousNames.has(name))])] : eligibleNames;
-    session = { ...binding, fullAssetScope: true, videoTitle: page.videoTitle, monitorId,
+    session = { ...binding, ...priority.settings(), fullAssetScope: true, requirePublishedAudio, videoTitle: page.videoTitle, monitorId,
       history: same ? session.history || [] : [], includeExisting: include,
       issues: same ? session.issues || {} : {}, lastScanAt: same ? session.lastScanAt : null, tabId: state.tabId, folder: handle.name, mode, sources, labels, enabled: true,
       format: ui["watch-format"].value,
@@ -332,7 +358,7 @@ export async function initializeWatch({ state, ui, transfer, refreshStudio }) {
       const same = priorFolder && session?.videoId === page.videoId && session.channelId === page.channelId &&
         await folder.isSameEntry(priorFolder);
       const report = await previewWatch(matchFiles(files, mode === "all" ? null : [...selected]),
-        ui["watch-format"].value, labels, dry.rows, same ? session.results : {}, dry.disabledLabels);
+        ui["watch-format"].value, labels, dry.rows, same ? session.results : {}, dry.disabledLabels, publishedAudio.checked, priority.settings());
       output.hidden = false;
       const checked = new Date().toLocaleString();
       ui["preview-caption"].textContent = [page.videoTitle, folder.name, checked].join(" · ");

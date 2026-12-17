@@ -543,6 +543,11 @@
     assertBinding(message.binding);
     const summarySkip = visibleSummarySkip(message.targetLanguage, message.component);
     if (summarySkip) return summarySkip;
+    if (message.watch && message.requirePublishedAudio && message.component !== "audio") {
+      // Recheck the live destination before opening any editor or creating a row.
+      const audio = componentCellState(findRow(message.targetLanguage), "audio");
+      if (!/^published$/i.test(audio)) return { outcome: "waiting-audio" };
+    }
     if (message.watch && ["metadata", "thumbnail"].includes(message.component)) {
       const status = componentCellState(findRow(message.targetLanguage), message.component);
       if (status && !/^[-–—]$|^add$/i.test(status)) {

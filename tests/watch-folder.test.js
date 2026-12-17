@@ -140,3 +140,157 @@ test("existing baseline excludes metadata and thumbnail unless opted in, and pub
   assert.deepEqual(Object.values(f.session.results).map(r=>r.outcome),["skipped","skipped"]);
   assert.equal(f.calls.length,0);
 });
+
+test("published audio filter lets audio through first and releases pending translations once", async () => {
+  const f = fixture();
+  f.session.requirePublishedAudio = true;
+  f.files.push(...languageFiles("Arabic"));
+  const preview = await previewWatch(f.files, "", f.session.labels, [], {}, [], true);
+  for (const [, component, , decision] of preview) {
+    assert.equal(decision, component === "audio" ? "Add" : "Wait");
+  }
+  await f.scan();
+  await f.scan();
+  f.rows.push({ language: "Arabic" });
+  for (const audio of ["–", "Draft", "Processing", "Processing 100%", "Unpublished", "Not published"]) {
+    f.rows[0].audio = audio;
+    assert.match(await f.scan(65000), /Waiting for published audio: Arabic/);
+  }
+  assert.deepEqual(f.calls.map(call => call[1]), ["audio"]);
+  f.rows[0].audio = "Published";
+  for (let i = 0; i < 5; i++) await f.scan(65000);
+  assert.deepEqual(f.calls.map(call => call[1]).sort(), ["audio", "metadata", "subtitle", "thumbnail"]);
+});
+
+test("thumbnail alone waits independently for each destination across restart", async () => {
+  const f = fixture();
+  Object.assign(f.session, { mode: "all", labels: ["French", "French (France)"], requirePublishedAudio: true });
+  f.files.push(languageFiles("French")[3]);
+  f.rows.push({ language: "French (France)", audio: "Published" });
+  await f.scan();
+  await f.scan();
+  await f.scan(65000);
+  assert.deepEqual(f.calls.map(call => call[0]), ["French (France)"]);
+  const restored = structuredClone(f.session);
+  const observed = new Map();
+  await scanWatch(restored, f.io, observed);
+  f.rows.push({ language: "French", audio: "Published" });
+  await scanWatch(restored, { ...f.io, now: () => f.io.now() + 65000 }, observed);
+  assert.deepEqual(f.calls.map(call => call[0]), ["French (France)", "French"]);
+});
+
+test("audio status change during preparation leaves no interrupted upload", async () => {
+  const f = fixture();
+  f.session.requirePublishedAudio = true;
+  f.files.push(languageFiles("Arabic")[3]);
+  f.rows.push({ language: "Arabic", audio: "Published" });
+  await f.scan();
+  const process = f.io.process;
+  f.io.process = async () => ({ outcome: "waiting-audio" });
+  assert.match(await f.scan(), /Waiting for published audio/);
+  assert.deepEqual(f.session.results, {});
+  f.io.process = process;
+  await f.scan();
+  assert.equal(f.calls.length, 1);
+});
+
+test("watch ranks ready audio, picks up late Persian and leaves unlisted languages last", async () => {
+  const f = fixture();
+  Object.assign(f.session, { mode: "all", audioFirst: true, labels: ["Afrikaans", "Arabic", "Hindi", "Persian"] });
+  f.files.push(...["Afrikaans", "Arabic", "Hindi"].map(name => languageFiles(name)[2]), languageFiles("Persian")[1]);
+  await f.scan();
+  await f.scan();
+  assert.deepEqual(f.session.upNext, ["Arabic · audio", "Afrikaans · audio", "Persian · subtitle"]);
+  f.files.push(languageFiles("Persian")[2]);
+  await f.scan();
+  await f.scan(65000);
+  await f.scan(25000);
+  assert.equal(f.calls.length, 2, "lower priority subtitle cannot jump the cooldown");
+  for (let i = 0; i < 3; i++) await f.scan(65000);
+  assert.deepEqual(f.calls.map(([name, component]) => [name, component]), [
+    ["Hindi", "audio"], ["Persian", "audio"], ["Arabic", "audio"],
+    ["Afrikaans", "audio"], ["Persian", "subtitle"]
+  ]);
+});
+
+test("custom order, default order and original order agree with watch preview", async () => {
+  for (const [order, expected] of [
+    [undefined, ["Persian", "Hindi", "Arabic"]],
+    [["Hindi", "Arabic", "Persian"], ["Hindi", "Arabic", "Persian"]],
+    [[], ["Arabic", "Hindi", "Persian"]]
+  ]) {
+    const f = fixture();
+    Object.assign(f.session, { mode: "all", labels: expected, order, audioFirst: false });
+    f.files.push(...expected.map(name => languageFiles(name)[2]));
+    const preview = await previewWatch(f.files, "", expected, [], {}, [], false, f.session);
+    assert.deepEqual(preview.map(row => row[0]), expected);
+    await f.scan();
+    for (let i = 0; i < 3; i++) await f.scan(65000);
+    assert.deepEqual(f.calls.map(call => call[0]), expected);
+  }
+});
+
+test("published Spanish assets outrank French audio in completion mode", async () => {
+  const f = fixture();
+  const spanish = "Spanish (United States)";
+  Object.assign(f.session, { mode: "all", labels: ["Spanish", spanish, "French", "French (France)"],
+    completeFirst: true, audioFirst: true, requirePublishedAudio: true });
+  f.files.push(...languageFiles(spanish).filter((_, i) => i !== 2), languageFiles("French")[2]);
+  f.rows.push({ language: spanish, audio: "Published" });
+  const report = await previewWatch(f.files, "", f.session.labels, f.rows, {}, [], true, f.session);
+  assert.deepEqual(report.filter(r => r[3] === "Add").map(r => r[1]),
+    ["subtitle", "thumbnail", "metadata", "audio", "audio"]);
+  await f.scan();
+  for (let i = 0; i < 4; i++) await f.scan(65000);
+  assert.deepEqual(f.calls.map(([name, component]) => [name, component]), [
+    [spanish, "subtitle"], [spanish, "thumbnail"], [spanish, "metadata"], ["French", "audio"]
+  ]);
+});
+
+test("processing higher-ranked audio lets other audio through until publication", async () => {
+  const f = fixture();
+  Object.assign(f.session, { mode: "all", labels: ["Persian", "Hindi", "Arabic"],
+    completeFirst: true, audioFirst: true, requirePublishedAudio: true });
+  f.files.push(languageFiles("Persian")[3], languageFiles("Hindi")[2], languageFiles("Arabic")[2]);
+  f.rows.push({ language: "Persian", audio: "Processing 90%" });
+  await f.scan(); await f.scan();
+  f.rows[0].audio = "Published";
+  await f.scan(65000);
+  assert.deepEqual(f.calls.map(call => call[0]), ["Hindi", "Persian"]);
+});
+
+test("short cooldown applies only before translation assets, across and within languages", async () => {
+  for (const [index, different, enabled, wait] of [
+    [0, false, true, 6667], [1, false, true, 6667], [3, false, true, 6667],
+    [3, true, true, 20000], [2, false, true, 20000], [2, true, true, 60000],
+    [1, false, false, 20000], [0, true, false, 60000]
+  ]) {
+    const f = fixture();
+    f.session.shortCooldown = enabled;
+    f.files.push(languageFiles("Arabic")[index]);
+    await f.scan();
+    f.session.last = { target: different ? "Hindi::Hindi" : "Arabic::Arabic", finishedAt: f.io.now() };
+    let wake;
+    f.io.wakeAfter = ms => { wake = ms; };
+    await f.scan(wait - 1);
+    assert.equal(f.calls.length, 0);
+    assert.equal(wake, enabled && index !== 2 ? 1 : undefined);
+    await f.scan(1);
+    assert.equal(f.calls.length, 1);
+  }
+});
+
+test("credited Studio confirmation time still yields one third of the normal cooldown", async () => {
+  for (const [shortCooldown, wait] of [[false, 9000], [true, 3000]]) {
+    const f = fixture();
+    f.session.shortCooldown = shortCooldown;
+    f.files.push(languageFiles("Arabic")[1]);
+    await f.scan();
+    await f.scan(2500);
+    f.session.last = { target: "Arabic::Arabic", finishedAt: f.io.now(), at: f.io.now() - 2000 };
+    await f.scan(wait - 1);
+    assert.equal(f.calls.length, 0);
+    await f.scan(1);
+    assert.equal(f.calls.length, 1);
+  }
+});

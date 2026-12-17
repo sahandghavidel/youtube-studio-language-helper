@@ -133,3 +133,10 @@ details > summary { padding: 4px 0; }
 .stats span { font-size: 10px; text-transform: none; }
 .note { font-size: 12px; }
 :focus-visible { outline: 2px solid #0969da; outline-offset: 2px; }
+#priority-settings { border: 0; padding: 0; margin: 8px 0; min-width: 0; }
+#priority-settings:disabled #priority-list { pointer-events: none; opacity: .65; }
+#priority-list { max-height: 32vh; overflow: auto; margin: 8px 0; padding: 0; }
+#priority-list li { display: flex; align-items: center; gap: 4px; padding: 4px; cursor: grab; border-bottom: 1px solid #ddd; }
+#priority-list li:hover { background: #eff6ff; }
+#priority-list button { background: white; border: 1px solid #ccd4dc; border-radius: 5px; width: 28px; height: 26px; }
+#priority-list .up { margin-left: auto; }
