@@ -108,7 +108,7 @@ Open the correct Studio Languages tab and select the exported video folder using
 
 **Language priority** starts with 46 ranked sources, from Persian through Filipino. Drag rows or use the arrows before starting a watch. Each channel remembers its own order and **Prioritise audio uploads** setting (on by default). Restore the default ranking with **Restore default language order**. To reproduce the previous alphabetical behaviour, select **Use original folder order** and turn off audio priority.
 
-**Complete higher-priority languages first** gives language rank precedence over audio priority. Within each rank, the watcher uploads eligible audio, then SRT, thumbnail and translated title with description. Enable the published-audio requirement as well to let other audio proceed while a higher-ranked track is processing.
+**Complete higher-priority languages first** gives language rank precedence over audio priority. Within each rank, the watcher uploads eligible audio, then translated title and description, SRT and thumbnail. In all modes, thumbnails require published title and description for that exact destination. Watch automatically rechecks pending thumbnails. Enable the published-audio requirement as well to let other audio proceed while a higher-ranked track is processing.
 
 **Use one-third cooldown** reduces the wait before SRT, thumbnail and metadata uploads to one third. Audio timing, file stability, Studio confirmation and manual uploads remain unchanged. Both options default to off and are remembered per channel.
 

@@ -100,7 +100,7 @@ test("repeat scans and an unsuccessful explicit retry preserve the same blocked 
   assert.equal(f.session.issues[key].id,id);
 });
 
-test("existing and later metadata and thumbnails run independently, then reopens skip completed work", async () => {
+test("thumbnail waits for late metadata and reopening skips completed work", async () => {
   const f = fixture();
   const assets = languageFiles("Arabic");
   const payloads = [];
@@ -112,8 +112,11 @@ test("existing and later metadata and thumbnails run independently, then reopens
   await f.scan(); await f.scan(); await f.scan(65000);
   f.files.push(assets[0], assets[2]);
   await f.scan(); await f.scan(65000); await f.scan(65000);
-  assert.deepEqual(payloads.map(p => p[0]), ["subtitle", "thumbnail", "metadata", "audio"]);
-  assert.deepEqual(payloads[2], ["metadata","Translated title","Translated description"]);
+  assert.deepEqual(payloads.map(p => p[0]), ["subtitle", "metadata", "audio"]);
+  f.rows.push({language:"Arabic",metadata:"Published"});
+  await f.scan(65000);
+  assert.deepEqual(payloads.map(p => p[0]), ["subtitle", "metadata", "audio", "thumbnail"]);
+  assert.deepEqual(payloads[1], ["metadata","Translated title","Translated description"]);
   await scanWatch(structuredClone(f.session), f.io, new Map());
   assert.equal(payloads.length,4);
 });
@@ -158,6 +161,8 @@ test("published audio filter lets audio through first and releases pending trans
   }
   assert.deepEqual(f.calls.map(call => call[1]), ["audio"]);
   f.rows[0].audio = "Published";
+  await f.scan(65000);
+  f.rows[0].metadata = "Published";
   for (let i = 0; i < 5; i++) await f.scan(65000);
   assert.deepEqual(f.calls.map(call => call[1]).sort(), ["audio", "metadata", "subtitle", "thumbnail"]);
 });
@@ -166,7 +171,7 @@ test("thumbnail alone waits independently for each destination across restart", 
   const f = fixture();
   Object.assign(f.session, { mode: "all", labels: ["French", "French (France)"], requirePublishedAudio: true });
   f.files.push(languageFiles("French")[3]);
-  f.rows.push({ language: "French (France)", audio: "Published" });
+  f.rows.push({ language: "French (France)", audio: "Published", metadata: "Published" });
   await f.scan();
   await f.scan();
   await f.scan(65000);
@@ -174,7 +179,7 @@ test("thumbnail alone waits independently for each destination across restart", 
   const restored = structuredClone(f.session);
   const observed = new Map();
   await scanWatch(restored, f.io, observed);
-  f.rows.push({ language: "French", audio: "Published" });
+  f.rows.push({ language: "French", audio: "Published", metadata: "Published" });
   await scanWatch(restored, { ...f.io, now: () => f.io.now() + 65000 }, observed);
   assert.deepEqual(f.calls.map(call => call[0]), ["French (France)", "French"]);
 });
@@ -183,7 +188,7 @@ test("audio status change during preparation leaves no interrupted upload", asyn
   const f = fixture();
   f.session.requirePublishedAudio = true;
   f.files.push(languageFiles("Arabic")[3]);
-  f.rows.push({ language: "Arabic", audio: "Published" });
+  f.rows.push({ language: "Arabic", audio: "Published", metadata: "Published" });
   await f.scan();
   const process = f.io.process;
   f.io.process = async () => ({ outcome: "waiting-audio" });
@@ -239,11 +244,13 @@ test("published Spanish assets outrank French audio in completion mode", async (
   f.rows.push({ language: spanish, audio: "Published" });
   const report = await previewWatch(f.files, "", f.session.labels, f.rows, {}, [], true, f.session);
   assert.deepEqual(report.filter(r => r[3] === "Add").map(r => r[1]),
-    ["subtitle", "thumbnail", "metadata", "audio", "audio"]);
+    ["metadata", "subtitle", "audio", "audio"]);
   await f.scan();
-  for (let i = 0; i < 4; i++) await f.scan(65000);
+  await f.scan(65000);
+  f.rows[0].metadata = "Published";
+  for (let i = 0; i < 3; i++) await f.scan(65000);
   assert.deepEqual(f.calls.map(([name, component]) => [name, component]), [
-    [spanish, "subtitle"], [spanish, "thumbnail"], [spanish, "metadata"], ["French", "audio"]
+    [spanish, "metadata"], [spanish, "subtitle"], [spanish, "thumbnail"], ["French", "audio"]
   ]);
 });
 
@@ -252,7 +259,7 @@ test("processing higher-ranked audio lets other audio through until publication"
   Object.assign(f.session, { mode: "all", labels: ["Persian", "Hindi", "Arabic"],
     completeFirst: true, audioFirst: true, requirePublishedAudio: true });
   f.files.push(languageFiles("Persian")[3], languageFiles("Hindi")[2], languageFiles("Arabic")[2]);
-  f.rows.push({ language: "Persian", audio: "Processing 90%" });
+  f.rows.push({ language: "Persian", audio: "Processing 90%", metadata: "Published" });
   await f.scan(); await f.scan();
   f.rows[0].audio = "Published";
   await f.scan(65000);
@@ -266,6 +273,7 @@ test("short cooldown applies only before translation assets, across and within l
     [1, false, false, 20000], [0, true, false, 60000]
   ]) {
     const f = fixture();
+    if (index === 3) f.rows.push({language:"Arabic", metadata:"Published"});
     f.session.shortCooldown = enabled;
     f.files.push(languageFiles("Arabic")[index]);
     await f.scan();
@@ -293,4 +301,27 @@ test("credited Studio confirmation time still yields one third of the normal coo
     await f.scan(1);
     assert.equal(f.calls.length, 1);
   }
+});
+
+test("thumbnail requires live title publication even with a saved metadata result", async () => {
+  const f = fixture();
+  f.files.push(languageFiles("Arabic")[3]);
+  f.session.results[JSON.stringify(["Arabic", "metadata"])] = {outcome:"complete"};
+  f.rows.push({language:"Arabic", audio:"Published"});
+  await f.scan();
+  for (const metadata of ["–", "Draft", "Unpublished", "Not published"]) {
+    f.rows[0].metadata = metadata;
+    assert.match(await f.scan(), /Waiting for published translated title/);
+    const report = await previewWatch(f.files, "", f.session.labels, f.rows, f.session.results);
+    assert.equal(report[0][3], "Wait");
+  }
+  assert.equal(f.calls.length, 0);
+  f.rows[0].metadata = "Published";
+  const process = f.io.process;
+  f.io.process = async () => ({outcome:"waiting-title"});
+  assert.match(await f.scan(), /Waiting for published translated title/);
+  f.io.process = process;
+  await f.scan();
+  await f.scan();
+  assert.equal(f.calls.length, 1);
 });

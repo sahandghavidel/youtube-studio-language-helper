@@ -558,6 +558,10 @@
       const audio = componentCellState(findRow(message.targetLanguage), "audio");
       if (!/^published$/i.test(audio)) return { outcome: "waiting-audio" };
     }
+    if (message.component === "thumbnail" && !/^published$/i.test(componentCellState(findRow(message.targetLanguage), "metadata"))) {
+      return message.watch ? { outcome: "waiting-title" }
+        : { outcome: "blocked", message: "Publish the translated title before uploading the thumbnail." };
+    }
     if (message.watch && ["metadata", "thumbnail"].includes(message.component)) {
       const status = componentCellState(findRow(message.targetLanguage), message.component);
       if (status && !/^[-–—]$|^add$/i.test(status)) {
